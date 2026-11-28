@@ -4,35 +4,29 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.tiketiin.data.model.*
 import com.example.tiketiin.domain.*
 import com.example.tiketiin.ui.components.*
 import com.example.tiketiin.ui.theme.*
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 
 @Composable
 fun DetailScreen(
@@ -40,8 +34,12 @@ fun DetailScreen(
     onBack: () -> Unit,
     onSelectTab: (Int) -> Unit,
     onChangeQuantity: (Int) -> Unit,
+    onSelectListing: (Int) -> Unit,
     onToggleSaved: () -> Unit,
-    onBuy: (eventId: Int, quantity: Int) -> Unit
+    onSubmitOffer: (listingId: Int, pricePerTicket: Long, quantity: Int) -> Unit,
+    onResetOfferResult: () -> Unit,
+    onViewOffers: () -> Unit,
+    onBuy: (eventId: Int, listingId: Int, quantity: Int) -> Unit
 ) {
     val summary = uiState.summary
     val listing = uiState.listing
@@ -59,7 +57,22 @@ fun DetailScreen(
     }
 
     val event = summary.event
-    var showOfferInfo by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var showOfferInfo by rememberSaveable(event.id) { mutableStateOf(false) }
+    var offerPrice by rememberSaveable(event.id) { mutableStateOf("") }
+    var offerError by rememberSaveable(event.id) { mutableStateOf<String?>(null) }
+    var showOfferSuccess by rememberSaveable(event.id) { mutableStateOf(false) }
+    var sentOfferPrice by rememberSaveable(event.id) { mutableStateOf(0L) }
+    var sentOfferQuantity by rememberSaveable(event.id) { mutableStateOf(1) }
+    var sentOfferCategory by rememberSaveable(event.id) { mutableStateOf("") }
+
+    LaunchedEffect(uiState.submittedOfferId) {
+        if (uiState.submittedOfferId != null) {
+            showOfferInfo = false
+            showOfferSuccess = true
+            onResetOfferResult()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
         Column(
@@ -95,7 +108,13 @@ fun DetailScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (listing != null) formatRupiah(listing.price) else "Tiket habis",
+                            text = if (listing != null) {
+                                formatRupiah(listing.price)
+                            } else if (summary.ticketCount > 0) {
+                                "Mulai ${formatRupiah(summary.lowestPrice)}"
+                            } else {
+                                "Tiket tidak tersedia"
+                            },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = BluePrimary
@@ -107,15 +126,27 @@ fun DetailScreen(
                         )
                     }
                     Button(
-                        onClick = { showOfferInfo = true },
+                        onClick = {
+                            onResetOfferResult()
+                            offerPrice = ""
+                            offerError = null
+                            showOfferInfo = true
+                        },
+                        enabled = listing != null &&
+                                listing.quantity > 0 &&
+                                !uiState.isSubmittingOffer,
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BluePrimary)
+                        contentPadding = PaddingValues(
+                            horizontal = 10.dp,
+                            vertical = 4.dp
+                        ),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BluePrimary
+                        )
                     ) {
                         Text(text = "Ajukan Penawaran", fontSize = 10.sp)
                     }
                 }
-
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     listOf("Tentang Event", "Term & Condition", "Ulasan").forEachIndexed { index, label ->
@@ -146,9 +177,19 @@ fun DetailScreen(
 
                 when (uiState.selectedTab) {
                     0 -> {
-                        IconText(icon = AppIcons.Store, text = event.venue, fontSize = 11.sp, iconSize = 16.dp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        IconText(icon = AppIcons.Location, text = event.city, fontSize = 11.sp, iconSize = 16.dp)
+                        Column(
+                            modifier = Modifier.clickable(onClickLabel = "Buka di Google Maps") {
+                                val coordinates = "${event.latitude},${event.longitude}"
+                                val uri = Uri.parse(
+                                    "https://www.google.com/maps/search/?api=1&query=$coordinates"
+                                )
+                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            }
+                        ) {
+                            IconText(icon = AppIcons.Store, text = event.venue, fontSize = 11.sp, iconSize = 16.dp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            IconText(icon = AppIcons.Location, text = event.city, fontSize = 11.sp, iconSize = 16.dp)
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         InfoField(label = "Tanggal", value = formatDateLong(event.date), modifier = Modifier.fillMaxWidth())
                         Spacer(modifier = Modifier.height(8.dp))
@@ -162,33 +203,141 @@ fun DetailScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(text = event.description, fontSize = 12.sp, color = TextGray)
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "Pilih Tiket",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextDark
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (uiState.listings.isEmpty()) {
+                            Text(
+                                text = "Belum ada tiket tersedia untuk event ini.",
+                                fontSize = 12.sp,
+                                color = TextGray
+                            )
+                        } else {
+                            uiState.listings.forEach { ticket ->
+
+                                val isSelected = listing?.id == ticket.id
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.dp,
+                                            color = if (isSelected) {
+                                                BluePrimary
+                                            } else {
+                                                Color(0xFFE0E0E0)
+                                            },
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable {
+                                            onSelectListing(ticket.id)
+                                        }
+                                        .padding(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = ticket.seatCategory,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextDark
+                                            )
+
+                                            Text(
+                                                text = "Baris: ${ticket.row}",
+                                                fontSize = 11.sp,
+                                                color = TextGray
+                                            )
+                                        }
+
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = {
+                                                onSelectListing(ticket.id)
+                                            },
+                                            colors = RadioButtonDefaults.colors(
+                                                selectedColor = BluePrimary
+                                            )
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    Text(
+                                        text = formatRupiah(ticket.price),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BluePrimary
+                                    )
+
+                                    Text(
+                                        text = "Stok tersedia: ${ticket.quantity} tiket",
+                                        fontSize = 11.sp,
+                                        color = TextGray
+                                    )
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(text = "Seating Plan", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(modifier = Modifier.height(10.dp))
                         SeatingPlan(highlight = listing?.seatCategory ?: "")
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = "Ilustrasi kategori kursi, bukan denah resmi venue.",
+                            fontSize = 10.sp,
+                            color = TextGray
+                        )
+
                     }
                     1 -> {
-                        val terms = listOf(
-                            "Tiket yang dijual sudah diverifikasi dan dananya ditahan (escrow) sampai tiket terbukti valid.",
-                            "Nama pada tiket mengikuti data pemesan. Gunakan surat pindah kuasa bila diminta penyelenggara.",
-                            "Pembayaran harus selesai dalam 10 menit setelah tiket dikunci.",
-                            "Uang kembali 100% bila tiket terbukti tidak valid."
+                        Text(
+                            text = "Ketentuan transaksi akan ditampilkan " +
+                                    "setelah sistem pembelian terintegrasi.",
+                            fontSize = 12.sp,
+                            color = TextGray
                         )
-                        terms.forEachIndexed { index, term ->
-                            Text(
-                                text = "${index + 1}. $term",
-                                fontSize = 12.sp,
-                                color = TextGray,
-                                modifier = Modifier.padding(vertical = 3.dp)
-                            )
-                        }
                     }
+
                     else -> {
-                        ReviewItem(name = "Dimas", stars = 5, text = "Tiket asli, proses cepat. Penjual responsif.")
-                        ReviewItem(name = "Sinta", stars = 4, text = "Aman karena dananya ditahan dulu. Recommended.")
+                        Text(
+                            text = "Belum ada ulasan terverifikasi.",
+                            fontSize = 12.sp,
+                            color = TextGray
+                        )
                     }
                 }
             }
+        }
+
+        uiState.actionError?.let { message ->
+            Text(
+                text = message,
+                color = Color(0xFFB42318),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(
+                    horizontal = 24.dp,
+                    vertical = 6.dp
+                )
+            )
         }
 
         // Bilah bawah: harga, jumlah, simpan, beli
@@ -202,18 +351,44 @@ fun DetailScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Harga Tiket", fontSize = 9.sp, color = TextDark)
-                    Text(text = formatRupiah(uiState.totalPrice), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Harga Tiket",
+                        fontSize = 9.sp,
+                        color = TextDark
+                    )
+
+                    Text(
+                        text = if (listing != null) {
+                            formatRupiah(uiState.totalPrice)
+                        } else {
+                            "Mulai ${formatRupiah(summary.lowestPrice)}"
+                        },
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
-                QuantityButton(label = "−", onClick = { onChangeQuantity(-1) })
-                Text(
-                    text = uiState.quantity.toString(),
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
-                QuantityButton(label = "+", onClick = { onChangeQuantity(1) })
+
+                if (listing != null) {
+                    QuantityButton(
+                        label = "−",
+                        onClick = { onChangeQuantity(-1) }
+                    )
+
+                    Text(
+                        text = uiState.quantity.toString(),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+
+                    QuantityButton(
+                        label = "+",
+                        onClick = { onChangeQuantity(1) }
+                    )
+                }
             }
+
             Spacer(modifier = Modifier.height(6.dp))
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -224,34 +399,179 @@ fun DetailScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (summary.isSaved) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                        imageVector = if (summary.isSaved) {
+                            AppIcons.Bookmark
+                        } else {
+                            AppIcons.BookmarkBorder
+                        },
                         contentDescription = "Simpan event",
                         tint = BluePrimary
                     )
                 }
+
                 Spacer(modifier = Modifier.width(12.dp))
+
                 Button(
-                    onClick = { onBuy(event.id, uiState.quantity) },
+                    onClick = {
+                        listing?.let {
+                            onBuy(event.id, it.id, uiState.quantity)
+                        }
+                    },
                     enabled = listing != null,
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BluePrimary),
-                    modifier = Modifier.weight(1f).height(44.dp)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BluePrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
                 ) {
-                    Text(text = "Beli Tiket", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Beli Tiket",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
-    }
 
-    if (showOfferInfo) {
-        AlertDialog(
-            onDismissRequest = { showOfferInfo = false },
-            confirmButton = {
-                TextButton(onClick = { showOfferInfo = false }) { Text(text = "Mengerti") }
-            },
-            title = { Text(text = "Ajukan Penawaran") },
-            text = { Text(text = "Fitur nego harga dengan penjual akan tersedia di versi berikutnya.") }
-        )
+        if (showOfferSuccess) {
+            AlertDialog(
+                onDismissRequest = { showOfferSuccess = false },
+                title = { Text("Penawaran berhasil dikirim") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            "Penawaranmu ${formatRupiah(sentOfferPrice)} per tiket " +
+                                "untuk $sentOfferQuantity tiket $sentOfferCategory " +
+                                "sedang menunggu jawaban penjual."
+                        )
+                        Text(
+                            "Pantau statusnya di Pesanan → Penawaran Saya. " +
+                                "Jika diterima, kamu bisa melanjutkan pembayaran " +
+                                "dengan harga yang disepakati."
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showOfferSuccess = false
+                        onViewOffers()
+                    }) {
+                        Text("Lihat Penawaran")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showOfferSuccess = false }) {
+                        Text("Kembali ke Event")
+                    }
+                }
+            )
+        }
+
+        if (showOfferInfo && listing != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    if (!uiState.isSubmittingOffer) showOfferInfo = false
+                },
+                title = {
+                    Text("Ajukan Penawaran")
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Tiket: ${listing.seatCategory}")
+                        Text("Harga saat ini: ${formatRupiah(listing.price)} / tiket")
+                        Text("Jumlah: ${uiState.quantity} tiket")
+
+                        OutlinedTextField(
+                            value = offerPrice,
+                            enabled = !uiState.isSubmittingOffer,
+                            onValueChange = { value ->
+                                offerPrice = value
+                                    .filter { it in '0'..'9' }
+                                    .take(15)
+                                offerError = null
+                            },
+                            label = { Text("Penawaran per tiket") },
+                            prefix = { Text("Rp ") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number
+                            ),
+                            isError = offerError != null,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        val price = offerPrice.toLongOrNull()
+                        if (price != null && price > 0) {
+                            Text(
+                                "Total penawaran: ${
+                                    formatRupiah(price * uiState.quantity)
+                                }"
+                            )
+                        }
+
+                        (offerError ?: uiState.offerError)?.let { message ->
+                            Text(
+                                text = message,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        Text(
+                            "Penawaran menunggu persetujuan penjual. " +
+                                    "Stok belum dipesan pada tahap ini.",
+                            fontSize = 11.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !uiState.isSubmittingOffer,
+                        onClick = {
+                            val price = offerPrice.toLongOrNull()
+
+                            when {
+                                price == null || price <= 0 ->
+                                    offerError = "Masukkan harga yang valid."
+
+                                price >= listing.price ->
+                                    offerError =
+                                        "Penawaran harus lebih rendah dari harga tiket."
+
+                                uiState.quantity !in 1..listing.quantity ->
+                                    offerError = "Jumlah melebihi stok tersedia."
+
+                                else -> {
+                                    sentOfferPrice = price
+                                    sentOfferQuantity = uiState.quantity
+                                    sentOfferCategory = listing.seatCategory
+
+                                    onSubmitOffer(
+                                        listing.id,
+                                        price,
+                                        uiState.quantity
+                                    )
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            if (uiState.isSubmittingOffer) "Mengirim…" else "Ajukan"
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !uiState.isSubmittingOffer,
+                        onClick = { showOfferInfo = false }
+                    ) {
+                        Text("Batal")
+                    }
+                }
+            )
+        }
     }
 }
 

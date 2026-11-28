@@ -38,15 +38,16 @@ data class FairPriceResult(
 )
 
 object FairPriceCalculator {
-    const val MIN_MARKUP = 0.10
-    const val MAX_MARKUP = 0.45
-    const val RECOMMENDED_MARKUP = 0.30
+    const val MIN_MARKUP = 0.0
+    const val MAX_MARKUP = 0.22
+    const val RECOMMENDED_MARKUP = 0.15
+    const val REVIEW_MARKUP = 0.22
     const val REJECT_MARKUP = 0.50
 
     fun check(faceValue: Long, sellPrice: Long, history: List<Long>): FairPriceResult {
         // Rentang wajar: dari histori tiket sejenis kalau ada, kalau tidak dari markup 10%-45%.
-        val defaultMin = roundTo(faceValue * (1 + MIN_MARKUP), 50_000)
-        val defaultMax = roundTo(faceValue * (1 + MAX_MARKUP), 50_000)
+        val defaultMin = roundTo(faceValue * (1 + MIN_MARKUP), 10_000)
+        val defaultMax = roundTo(faceValue * (1 + MAX_MARKUP), 10_000)
         val useHistory = history.size >= 3
         val rangeMin = if (useHistory) history.min() else defaultMin
         val rangeMax = if (useHistory) history.max() else defaultMax
@@ -60,7 +61,7 @@ object FairPriceCalculator {
 
         val status = when {
             markup > REJECT_MARKUP -> PriceStatus.TERLALU_TINGGI
-            sellPrice > rangeMax -> PriceStatus.PERLU_DITINJAU
+            markup > REVIEW_MARKUP || sellPrice > rangeMax -> PriceStatus.PERLU_DITINJAU
             else -> PriceStatus.WAJAR
         }
 
@@ -88,82 +89,159 @@ object FairPriceCalculator {
 // ---------------------------------------------------------------------------
 // FUNGSI 3 - Rekomendasi Event Personalisasi (For You)
 // ---------------------------------------------------------------------------
-
 object RecommendationCalculator {
 
-    /**
-     * @param purchasedCategories kategori event yang pernah dibeli user
-     * @param savedCategories kategori event yang disimpan user
-     * @param purchasedEventIds event yang sudah dibeli (disaring dari hasil)
-     */
     fun recommend(
         candidates: List<EventSummary>,
         purchasedCategories: List<EventCategory>,
         savedCategories: List<EventCategory>,
         purchasedEventIds: Set<Int>,
         userCity: String,
-        today: LocalDate
+        today: LocalDate,
+        nearbyEventIds: Set<Int>? = null
     ): List<EventSummary> {
         val active = candidates.filter {
-            !it.event.date.isBefore(today) && it.event.id !in purchasedEventIds && it.ticketCount > 0
-        }
-        val hasHistory = purchasedCategories.isNotEmpty() || savedCategories.isNotEmpty()
-
-        // User baru: pakai event trending (paling banyak dilihat) sebagai fallback.
-        if (!hasHistory) {
-            return active.sortedByDescending { it.event.viewCount }
+            !it.event.date.isBefore(today) &&
+                    it.event.id !in purchasedEventIds &&
+                    it.ticketCount > 0
         }
 
-        return active
-            .map { it to matchScore(it.event, purchasedCategories, savedCategories, userCity) }
-            .sortedByDescending { it.second }
-            .map { it.first }
+        return active.sortedWith(
+            compareByDescending<EventSummary> {
+                matchScore(
+                    event = it.event,
+                    purchasedCategories = purchasedCategories,
+                    savedCategories = savedCategories,
+                    userCity = userCity,
+                    nearbyEventIds = nearbyEventIds
+                )
+            }
+                .thenByDescending { it.event.viewCount }
+                .thenBy { it.event.date }
+                .thenBy { it.event.id }
+        )
     }
 
     fun matchScore(
         event: Event,
         purchasedCategories: List<EventCategory>,
         savedCategories: List<EventCategory>,
-        userCity: String
+        userCity: String,
+        nearbyEventIds: Set<Int>? = null
     ): Double {
-        val bought = purchasedCategories.count { it == event.category } * 3.0
-        val saved = savedCategories.count { it == event.category } * 2.0
-        val near = if (event.city.equals(userCity, ignoreCase = true)) 2.0 else 0.0
-        val popular = event.viewCount / 1000.0
+        val bought = purchasedCategories.count {
+            it == event.category
+        } * 3.0
+
+        val saved = savedCategories.count {
+            it == event.category
+        } * 2.0
+
+        val sameCity = if (nearbyEventIds != null) {
+            event.id in nearbyEventIds
+        } else {
+            LocationMatcher.isSameCity(
+                profileCity = userCity,
+                eventCity = event.city
+            )
+        }
+
+        val near = if (sameCity) 2.0 else 0.0
+
+        val popular = event.viewCount.coerceAtLeast(0) / 1000.0
+
         return bought + saved + near + popular
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // FUNGSI 4 - Rekomendasi Hotel Terdekat
 // ---------------------------------------------------------------------------
 
-data class NearbyHotel(val hotel: Hotel, val distanceKm: Double)
+
+data class NearbyHotel(
+    val hotel: Hotel,
+    val distanceKm: Double
+)
 
 object HotelFinder {
     const val FIRST_RADIUS_KM = 5.0
     const val SECOND_RADIUS_KM = 10.0
     const val MAX_RESULT = 5
 
-    fun findNearby(venueLat: Double, venueLon: Double, hotels: List<Hotel>): List<NearbyHotel> {
-        val withDistance = hotels
-            .filter { it.availableRooms > 0 }
-            .map { NearbyHotel(it, haversineKm(venueLat, venueLon, it.latitude, it.longitude)) }
+    fun findNearby(
+        venueLat: Double,
+        venueLon: Double,
+        hotels: List<Hotel>
+    ): List<NearbyHotel> {
 
-        // Radius 5 km dulu; kalau kosong diperluas sekali ke 10 km.
-        var result = withDistance.filter { it.distanceKm <= FIRST_RADIUS_KM }
-        if (result.isEmpty()) {
-            result = withDistance.filter { it.distanceKm <= SECOND_RADIUS_KM }
+        require(venueLat.isFinite() && venueLat in -90.0..90.0) {
+            "Latitude lokasi event tidak valid."
         }
-        return result.sortedBy { it.distanceKm }.take(MAX_RESULT)
+
+        require(venueLon.isFinite() && venueLon in -180.0..180.0) {
+            "Longitude lokasi event tidak valid."
+        }
+
+        val withDistance = hotels
+            .filter {
+                it.availableRooms > 0 &&
+                        it.latitude.isFinite() &&
+                        it.longitude.isFinite() &&
+                        it.latitude in -90.0..90.0 &&
+                        it.longitude in -180.0..180.0
+            }
+            .map {
+                NearbyHotel(
+                    hotel = it,
+                    distanceKm = haversineKm(
+                        venueLat,
+                        venueLon,
+                        it.latitude,
+                        it.longitude
+                    )
+                )
+            }
+
+        val firstRadius = withDistance
+            .filter { it.distanceKm <= FIRST_RADIUS_KM }
+            .sortedBy { it.distanceKm }
+
+        if (firstRadius.size >= MAX_RESULT) {
+            return firstRadius.take(MAX_RESULT)
+        }
+
+        val secondRadius = withDistance
+            .filter {
+                it.distanceKm > FIRST_RADIUS_KM &&
+                        it.distanceKm <= SECOND_RADIUS_KM
+            }
+            .sortedBy { it.distanceKm }
+
+        return (firstRadius + secondRadius)
+            .sortedBy { it.distanceKm }
+            .take(MAX_RESULT)
     }
 
-    fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    fun haversineKm(
+        lat1: Double,
+        lon1: Double,
+        lat2: Double,
+        lon2: Double
+    ): Double {
         val earthRadius = 6371.0
+
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
+
         val a = sin(dLat / 2).pow(2) +
-            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
-        return 2 * earthRadius * asin(sqrt(a))
+                cos(Math.toRadians(lat1)) *
+                cos(Math.toRadians(lat2)) *
+                sin(dLon / 2).pow(2)
+
+        val safeA = a.coerceIn(0.0, 1.0)
+
+        return 2 * earthRadius * asin(sqrt(safeA))
     }
 }

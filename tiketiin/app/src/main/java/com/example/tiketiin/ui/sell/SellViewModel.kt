@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import com.example.tiketiin.data.repository.ProfileRepository
 
 data class SellUiState(
     // e-KYC
@@ -34,6 +36,8 @@ data class SellUiState(
     val faceValueText: String = "",
     val priceText: String = "",
     val proofAttached: Boolean = false,
+    val proofPath: String? = null,
+    val isUploadingProof: Boolean = false,
     val formError: String? = null,
 
     // Cek harga wajar
@@ -50,7 +54,8 @@ data class SellUiState(
  * (dibuat di TiketiinApp supaya isian tidak hilang saat pindah langkah).
  */
 class SellViewModel(
-    private val repository: TiketiinRepository
+    private val repository: TiketiinRepository,
+    private val profileRepository: ProfileRepository = ProfileRepository()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SellUiState())
@@ -61,20 +66,27 @@ class SellViewModel(
     fun startSelling(eventId: Int, onReady: (Boolean) -> Unit) {
         viewModelScope.launch {
             val user = repository.getUser()
+            val profile = try {
+                profileRepository.getMyProfile()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
             val today = LocalDate.now()
             val events = repository.getEventSummaries()
                 .map { it.event }
                 .filter { !it.date.isBefore(today) }
+            val verified = (profile?.isKycVerified == true) || user.isKycVerified
             _uiState.value = SellUiState(
-                isKycVerified = user.isKycVerified,
-                kycName = user.name,
+                isKycVerified = verified,
+                kycName = profile?.name.orEmpty(),
                 events = events,
                 selectedEvent = events.find { it.id == eventId }
             )
-            onReady(user.isKycVerified)
+            onReady(verified)
         }
     }
-
     // ----- e-KYC -----
     fun toggleKtp() = _uiState.update { it.copy(ktpUploaded = !it.ktpUploaded) }
     fun toggleSelfie() = _uiState.update { it.copy(selfieTaken = !it.selfieTaken) }
@@ -110,6 +122,30 @@ class SellViewModel(
     fun updateFaceValue(value: String) = _uiState.update { it.copy(faceValueText = value.filter { ch -> ch.isDigit() }.take(9)) }
     fun updatePrice(value: String) = _uiState.update { it.copy(priceText = value.filter { ch -> ch.isDigit() }.take(9)) }
     fun toggleProof() = _uiState.update { it.copy(proofAttached = !it.proofAttached) }
+    // Unggah bukti tiket ke Supabase Storage (bucket ticket-proofs)
+    fun uploadProof(bytes: ByteArray, mimeType: String, fileName: String) {
+        if (_uiState.value.isUploadingProof) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUploadingProof = true, formError = null) }
+            try {
+                val path = repository.uploadTicketProof(bytes, mimeType, fileName)
+                _uiState.update {
+                    it.copy(isUploadingProof = false, proofAttached = true, proofPath = path)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUploadingProof = false,
+                        proofAttached = false,
+                        proofPath = null,
+                        formError = "Gagal mengunggah bukti: ${e.message ?: "coba lagi"}"
+                    )
+                }
+            }
+        }
+    }
 
     // Validasi form, lalu jalankan Fungsi 1 (cek harga wajar).
     fun submitForm(onValid: () -> Unit) {
@@ -133,7 +169,7 @@ class SellViewModel(
             return
         }
         viewModelScope.launch {
-            val history = repository.getPriceHistory(event.id)
+            val history = repository.getPriceHistory(event.id, state.seatCategory)
             val result = FairPriceCalculator.check(faceValue, price, history)
             _uiState.update { it.copy(formError = null, priceResult = result) }
             onValid()
@@ -156,7 +192,7 @@ class SellViewModel(
             val listing = TicketListing(
                 id = 0,
                 eventId = event.id,
-                sellerId = 0,
+                sellerId = "",
                 seatCategory = state.seatCategory,
                 row = state.row.ifBlank { "-" },
                 faceValue = result.faceValue,

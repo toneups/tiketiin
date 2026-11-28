@@ -14,16 +14,24 @@ object Routes {
     const val SELL = "sell"
     const val ORDERS = "orders"
     const val PROFILE = "profile"
+    const val FLASH_TICKETS = "flash_tickets"
     val TABS = setOf(HOME, FOR_YOU, SELL, ORDERS, PROFILE)
 
     // Alur pembeli
     const val SEARCH = "search/{category}"
     fun search(category: String = "all"): String = "search/$category"
     const val SAVED = "saved"
-    const val DETAIL = "detail/{eventId}"
-    fun detail(eventId: Int): String = "detail/$eventId"
+    const val DETAIL = "detail/{eventId}?remote={remote}"
+
+    fun detail(eventId: Int, remote: Boolean = false): String =
+        "detail/$eventId?remote=$remote"
     const val ORDER_FORM = "order_form"
     const val PAYMENT = "payment"
+
+    const val PAYMENT_INSTRUCTION = "payment_instruction"
+
+    fun paymentInstruction(orderId: Int): String =
+        "payment_instruction/$orderId"
     const val PAYMENT_SUCCESS = "payment_success/{orderId}"
     fun paymentSuccess(orderId: Int): String = "payment_success/$orderId"
     const val TICKET = "ticket/{orderId}"
@@ -38,4 +46,5 @@ object Routes {
     const val MANAGE_EVENTS = "manage_events"
     const val MY_LISTINGS = "my_listings"
     const val SALES_REPORT = "sales_report"
+    const val NOTIFICATIONS = "notifications"
 }
